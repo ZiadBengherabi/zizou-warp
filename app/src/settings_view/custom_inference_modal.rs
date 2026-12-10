@@ -1,5 +1,5 @@
 use ::ai::api_keys::{CustomEndpoint, CustomEndpointSchema, validate_custom_endpoint_url};
-use ::ai::self_hosted_presets::SelfHostedPreset;
+use ::ai::self_hosted_presets::{SelfHostedPreset, fetch_models};
 use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 use warp_core::ui::icons::Icon;
 use warp_editor::editor::NavigationKey;
@@ -80,6 +80,16 @@ pub enum CustomEndpointModalAction {
     RemoveEndpoint,
     SetSchema(CustomEndpointSchema),
     SetPreset(SelfHostedPreset),
+    FetchModels,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum DiscoveryStatus {
+    #[default]
+    Idle,
+    Loading,
+    Error(String),
+    Found(usize),
 }
 
 struct ModelRow {
@@ -101,6 +111,8 @@ pub struct CustomEndpointModal {
     cancel_button_mouse_state: MouseStateHandle,
     save_button_mouse_state: MouseStateHandle,
     add_model_button_mouse_state: MouseStateHandle,
+    fetch_models_button_mouse_state: MouseStateHandle,
+    discovery_status: DiscoveryStatus,
     remove_endpoint_button: ViewHandle<ActionButton>,
     editing_index: Option<usize>,
     url_has_error: bool,
@@ -308,6 +320,8 @@ impl CustomEndpointModal {
             cancel_button_mouse_state: Default::default(),
             save_button_mouse_state: Default::default(),
             add_model_button_mouse_state: Default::default(),
+            fetch_models_button_mouse_state: Default::default(),
+            discovery_status: DiscoveryStatus::Idle,
             remove_endpoint_button,
             editing_index,
             url_has_error,
@@ -589,10 +603,17 @@ impl CustomEndpointModal {
     }
 
     fn add_model(&mut self, ctx: &mut ViewContext<Self>) {
+        self.push_model_row(None, ctx);
+        // ClippedScrollable clamps this to its true maximum after laying out the new row.
+        // Until the form overflows, that maximum remains zero and the modal grows naturally.
+        self.scroll_state.scroll_to(Pixels::new(f32::MAX));
+        ctx.notify();
+    }
+
+    fn push_model_row(&mut self, name: Option<&str>, ctx: &mut ViewContext<Self>) {
         let font_family = Appearance::as_ref(ctx).ui_font_family();
         let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
-        let row = Self::create_model_row(None, None, None, font_family, &text_colors, ctx);
-        // Subscribe to the new editors
+        let row = Self::create_model_row(name, None, None, font_family, &text_colors, ctx);
         let name_editor = row.name_editor.clone();
         ctx.subscribe_to_view(&name_editor, |me, editor, event, ctx| {
             me.handle_model_editor_event(&editor, event, ctx);
@@ -602,9 +623,62 @@ impl CustomEndpointModal {
             me.handle_model_editor_event(&editor, event, ctx);
         });
         self.model_rows.push(row);
-        // ClippedScrollable clamps this to its true maximum after laying out the new row.
-        // Until the form overflows, that maximum remains zero and the modal grows naturally.
-        self.scroll_state.scroll_to(Pixels::new(f32::MAX));
+    }
+
+    fn can_fetch_models(&self, ctx: &AppContext) -> bool {
+        if self.discovery_status == DiscoveryStatus::Loading {
+            return false;
+        }
+        let url = self.resolved_url(ctx);
+        !url.trim().is_empty() && validate_url(&url).is_ok()
+    }
+
+    fn start_fetch_models(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.can_fetch_models(ctx) {
+            return;
+        }
+        let url = self.resolved_url(ctx);
+        let typed_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
+        let api_key = if typed_key.trim().is_empty() {
+            self.preset.default_api_key().unwrap_or_default().to_string()
+        } else {
+            typed_key
+        };
+        self.discovery_status = DiscoveryStatus::Loading;
+        ctx.notify();
+        let future = async move { fetch_models(&url, &api_key).await };
+        ctx.spawn(future, |me, result, ctx| {
+            match result {
+                Ok(ids) => me.apply_fetched_models(ids, ctx),
+                Err(err) => {
+                    me.discovery_status = DiscoveryStatus::Error(err.user_message());
+                    ctx.notify();
+                }
+            }
+        });
+    }
+
+    fn apply_fetched_models(&mut self, ids: Vec<String>, ctx: &mut ViewContext<Self>) {
+        self.model_rows
+            .retain(|row| !row.name_editor.as_ref(ctx).buffer_text(ctx).trim().is_empty());
+        let mut existing: Vec<String> = self
+            .model_rows
+            .iter()
+            .map(|row| row.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
+            .collect();
+        let mut added = 0;
+        for id in ids {
+            if existing.contains(&id) {
+                continue;
+            }
+            self.push_model_row(Some(&id), ctx);
+            existing.push(id);
+            added += 1;
+        }
+        if self.model_rows.is_empty() {
+            self.push_model_row(None, ctx);
+        }
+        self.discovery_status = DiscoveryStatus::Found(added);
         ctx.notify();
     }
 
@@ -975,6 +1049,57 @@ impl View for CustomEndpointModal {
             );
         }
 
+        if FeatureFlag::SelfHostedProviderPresets.is_enabled() {
+            let can_fetch = self.can_fetch_models(app);
+            let mut fetch_button = appearance
+                .ui_builder()
+                .button(
+                    ButtonVariant::Secondary,
+                    self.fetch_models_button_mouse_state.clone(),
+                )
+                .with_text_label("Fetch models".to_string())
+                .with_style(UiComponentStyles {
+                    font_size: Some(14.),
+                    padding: Some(Coords::uniform(6.).left(8.).right(8.)),
+                    ..Default::default()
+                });
+            if !can_fetch {
+                fetch_button = fetch_button.disabled();
+            }
+            let fetch_button = fetch_button
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(CustomEndpointModalAction::FetchModels);
+                })
+                .finish();
+            let status_text = match &self.discovery_status {
+                DiscoveryStatus::Idle => None,
+                DiscoveryStatus::Loading => Some("Fetching\u{2026}".to_string()),
+                DiscoveryStatus::Error(message) => Some(message.clone()),
+                DiscoveryStatus::Found(0) => Some("No new models".to_string()),
+                DiscoveryStatus::Found(1) => Some("Added 1 model".to_string()),
+                DiscoveryStatus::Found(count) => Some(format!("Added {count} models")),
+            };
+            let mut fetch_row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(fetch_button);
+            if let Some(text) = status_text {
+                fetch_row.add_child(Shrinkable::new(
+                        1.,
+                        Text::new(text, label_font_family, LABEL_FONT_SIZE)
+                            .with_color(label_text_color)
+                            .finish(),
+                    )
+                    .finish());
+            }
+            column.add_child(
+                Container::new(fetch_row.finish())
+                    .with_margin_bottom(8.)
+                    .finish(),
+            );
+        }
+
         // Model column labels
         column.add_child(
             Container::new(model_labels.finish())
@@ -1207,6 +1332,7 @@ impl TypedActionView for CustomEndpointModal {
                 ctx.notify();
             }
             CustomEndpointModalAction::SetPreset(preset) => self.set_preset(*preset, ctx),
+            CustomEndpointModalAction::FetchModels => self.start_fetch_models(ctx),
         }
     }
 }

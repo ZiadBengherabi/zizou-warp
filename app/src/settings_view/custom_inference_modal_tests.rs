@@ -558,3 +558,56 @@ fn form_requires_key_for_custom() {
     assert!(!is_endpoint_form_valid("n", "https://x.io", "", true, true));
     assert!(is_endpoint_form_valid("n", "https://x.io", "", true, false));
 }
+
+fn row_pairs(modal: &CustomEndpointModal, ctx: &AppContext) -> Vec<(String, Option<String>)> {
+    modal
+        .model_rows
+        .iter()
+        .map(|row| {
+            let alias = row.alias_editor.as_ref(ctx).buffer_text(ctx);
+            (
+                row.name_editor.as_ref(ctx).buffer_text(ctx),
+                (!alias.is_empty()).then_some(alias),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn apply_fetched_models_appends_only_new_ids() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.model_rows[0].name_editor, "a", ctx);
+            type_into(&modal.model_rows[0].alias_editor, "A", ctx);
+            modal.apply_fetched_models(vec!["a".to_string(), "b".to_string()], ctx);
+            assert_eq!(
+                row_pairs(modal, ctx),
+                [
+                    ("a".to_string(), Some("A".to_string())),
+                    ("b".to_string(), None)
+                ]
+            );
+            assert_eq!(modal.discovery_status, DiscoveryStatus::Found(1));
+        });
+    })
+}
+
+#[test]
+fn apply_fetched_models_replaces_single_empty_row() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.apply_fetched_models(vec!["x".to_string()], ctx);
+            assert_eq!(row_pairs(modal, ctx), [("x".to_string(), None)]);
+        });
+    })
+}
