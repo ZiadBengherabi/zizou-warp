@@ -1451,3 +1451,9 @@ fn grok_expired_refresh_token_ignores_in_flight_refresh() {
         Some("refresh".to_string())
     );
 }
+
+#[test]
+fn local_url_error_explains_server_side_calls() {
+    let err = validate_custom_endpoint_url("https://localhost:11434").unwrap_err();
+    assert!(err.contains("Warp's servers"));
+}

@@ -934,6 +934,9 @@ pub enum FeatureFlag {
     /// their own model routers.
     CustomModelRouters,
 
+    /// Enables self-hosted LLM provider presets in the custom inference settings.
+    SelfHostedProviderPresets,
+
     /// Enables state-mutating recovery for abnormal terminal lifecycle sequences.
     TerminalLifecycleRecovery,
 
@@ -1055,6 +1058,7 @@ pub const LOCAL_FLAGS: &[FeatureFlag] = &[FeatureFlag::LocalClaudeCodexChildHarn
 /// Features enabled for the development team.  The expectation is that, over
 /// time, these will move on to PREVIEW_FLAGS before being launched.
 pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
+    FeatureFlag::SelfHostedProviderPresets,
     FeatureFlag::LogExpensiveFramesInSentry,
     FeatureFlag::ToggleBootstrapBlock,
     FeatureFlag::CreatingSharedSessions,

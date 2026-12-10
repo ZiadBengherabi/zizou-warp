@@ -397,7 +397,7 @@ fn validate_url_allows_whitespace_only() {
 
 #[test]
 fn validate_url_rejects_localhost_and_private_ips() {
-    let error = Err("URL must not use a local or private host");
+    let error = Err("Warp's servers call this endpoint, so local or private addresses can't be reached. Expose it over public HTTPS (e.g. a tunnel).");
     assert_eq!(validate_url("https://localhost:8080"), error);
     assert_eq!(validate_url("https://127.0.0.1/v1"), error);
     assert_eq!(validate_url("https://0.0.0.0/v1"), error);
