@@ -377,7 +377,9 @@ pub fn validate_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
         return Err("URL must include a host");
     };
     if is_restricted_host(host) {
-        return Err("Warp's servers call this endpoint, so local or private addresses can't be reached. Expose it over public HTTPS (e.g. a tunnel).");
+        return Err(
+            "Warp's servers call this endpoint, so local or private addresses can't be reached. Expose it over public HTTPS (e.g. a tunnel).",
+        );
     }
     Ok(())
 }

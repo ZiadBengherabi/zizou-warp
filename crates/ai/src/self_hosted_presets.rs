@@ -150,7 +150,10 @@ pub fn classify_status(status: u16) -> Option<ModelDiscoveryError> {
     }
 }
 
-pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ModelDiscoveryError> {
+pub async fn fetch_models(
+    base_url: &str,
+    api_key: &str,
+) -> Result<Vec<String>, ModelDiscoveryError> {
     let response = http_client::Client::new_external()
         .get(format!("{base_url}/models"))
         .bearer_auth(api_key)

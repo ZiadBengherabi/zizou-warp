@@ -397,7 +397,9 @@ fn validate_url_allows_whitespace_only() {
 
 #[test]
 fn validate_url_rejects_localhost_and_private_ips() {
-    let error = Err("Warp's servers call this endpoint, so local or private addresses can't be reached. Expose it over public HTTPS (e.g. a tunnel).");
+    let error = Err(
+        "Warp's servers call this endpoint, so local or private addresses can't be reached. Expose it over public HTTPS (e.g. a tunnel).",
+    );
     assert_eq!(validate_url("https://localhost:8080"), error);
     assert_eq!(validate_url("https://127.0.0.1/v1"), error);
     assert_eq!(validate_url("https://0.0.0.0/v1"), error);
@@ -426,7 +428,9 @@ fn endpoint_form_valid_rejects_invalid_current_url() {
 #[test]
 fn endpoint_form_valid_requires_non_empty_url() {
     assert!(!is_endpoint_form_valid("Endpoint", "", "key", true, true));
-    assert!(!is_endpoint_form_valid("Endpoint", "   ", "key", true, true));
+    assert!(!is_endpoint_form_valid(
+        "Endpoint", "   ", "key", true, true
+    ));
 }
 
 #[test]
@@ -508,7 +512,11 @@ fn ollama_preset_allows_empty_key_and_saves_placeholder() {
 
         modal.update(&mut app, |modal, ctx| {
             type_into(&modal.endpoint_name_editor, "n", ctx);
-            type_into(&modal.endpoint_url_editor, "https://ollama.example.com", ctx);
+            type_into(
+                &modal.endpoint_url_editor,
+                "https://ollama.example.com",
+                ctx,
+            );
             type_into(&modal.model_rows[0].name_editor, "m", ctx);
             modal.handle_action(
                 &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Ollama),

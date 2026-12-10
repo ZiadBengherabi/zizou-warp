@@ -3,6 +3,7 @@ use ::ai::self_hosted_presets::{SelfHostedPreset, fetch_models};
 use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 use warp_core::ui::icons::Icon;
 use warp_editor::editor::NavigationKey;
+use warp_features::FeatureFlag;
 use warpui::elements::{
     Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
     CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, MainAxisSize, MouseStateHandle,
@@ -13,7 +14,6 @@ use warpui::fonts::FamilyId;
 use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
-use warp_features::FeatureFlag;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
@@ -645,7 +645,10 @@ impl CustomEndpointModal {
         let url = self.resolved_url(ctx);
         let typed_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
         let api_key = if typed_key.trim().is_empty() {
-            self.preset.default_api_key().unwrap_or_default().to_string()
+            self.preset
+                .default_api_key()
+                .unwrap_or_default()
+                .to_string()
         } else {
             typed_key
         };
@@ -685,12 +688,23 @@ impl CustomEndpointModal {
     }
 
     fn apply_fetched_models(&mut self, ids: Vec<String>, ctx: &mut ViewContext<Self>) {
-        self.model_rows
-            .retain(|row| !row.name_editor.as_ref(ctx).buffer_text(ctx).trim().is_empty());
+        self.model_rows.retain(|row| {
+            !row.name_editor
+                .as_ref(ctx)
+                .buffer_text(ctx)
+                .trim()
+                .is_empty()
+        });
         let mut existing: Vec<String> = self
             .model_rows
             .iter()
-            .map(|row| row.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
+            .map(|row| {
+                row.name_editor
+                    .as_ref(ctx)
+                    .buffer_text(ctx)
+                    .trim()
+                    .to_string()
+            })
             .collect();
         let mut added = 0;
         for id in ids {
@@ -1115,13 +1129,15 @@ impl View for CustomEndpointModal {
                 .with_spacing(8.)
                 .with_child(fetch_button);
             if let Some(text) = status_text {
-                fetch_row.add_child(Shrinkable::new(
+                fetch_row.add_child(
+                    Shrinkable::new(
                         1.,
                         Text::new(text, label_font_family, LABEL_FONT_SIZE)
                             .with_color(label_text_color)
                             .finish(),
                     )
-                    .finish());
+                    .finish(),
+                );
             }
             column.add_child(
                 Container::new(fetch_row.finish())
@@ -1314,7 +1330,8 @@ impl View for CustomEndpointModal {
         if let Some((popup, positioning)) = schema_popup {
             outer_stack.add_positioned_overlay_child(popup, positioning);
         }
-        if let Some((popup, positioning)) = self.preset_dropdown.as_ref(app).render_menu_as_overlay()
+        if let Some((popup, positioning)) =
+            self.preset_dropdown.as_ref(app).render_menu_as_overlay()
         {
             outer_stack.add_positioned_overlay_child(popup, positioning);
         }
