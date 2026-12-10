@@ -1,4 +1,5 @@
 use ::ai::api_keys::{CustomEndpoint, CustomEndpointSchema, validate_custom_endpoint_url};
+use ::ai::self_hosted_presets::SelfHostedPreset;
 use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 use warp_core::ui::icons::Icon;
 use warp_editor::editor::NavigationKey;
@@ -12,6 +13,7 @@ use warpui::fonts::FamilyId;
 use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
+use warp_features::FeatureFlag;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
@@ -77,6 +79,7 @@ pub enum CustomEndpointModalAction {
     RemoveModel(usize),
     RemoveEndpoint,
     SetSchema(CustomEndpointSchema),
+    SetPreset(SelfHostedPreset),
 }
 
 struct ModelRow {
@@ -92,6 +95,8 @@ pub struct CustomEndpointModal {
     api_key_editor: ViewHandle<EditorView>,
     schema_dropdown: ViewHandle<Dropdown<CustomEndpointModalAction>>,
     schema: CustomEndpointSchema,
+    preset_dropdown: ViewHandle<Dropdown<CustomEndpointModalAction>>,
+    preset: SelfHostedPreset,
     model_rows: Vec<ModelRow>,
     cancel_button_mouse_state: MouseStateHandle,
     save_button_mouse_state: MouseStateHandle,
@@ -212,6 +217,31 @@ impl CustomEndpointModal {
         schema_dropdown.update(ctx, |dropdown, ctx| {
             dropdown.set_selected_by_name(schema.display_name(), ctx);
         });
+        let preset = SelfHostedPreset::Custom;
+        let preset_dropdown = ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = Dropdown::new(ctx);
+            dropdown.set_render_popup_externally(true, ctx);
+            dropdown.set_match_menu_width_to_top_bar(true, ctx);
+            dropdown.set_items(
+                SelfHostedPreset::ALL
+                    .into_iter()
+                    .map(|preset| {
+                        DropdownItem::new(
+                            preset.display_name(),
+                            CustomEndpointModalAction::SetPreset(preset),
+                        )
+                    })
+                    .collect(),
+                ctx,
+            );
+            dropdown
+        });
+        ctx.subscribe_to_view(&preset_dropdown, |_, _, event, ctx| match event {
+            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        });
+        preset_dropdown.update(ctx, |dropdown, ctx| {
+            dropdown.set_selected_by_name(preset.display_name(), ctx);
+        });
         let mut model_rows = Vec::new();
         if let Some(ep) = endpoint {
             for model in &ep.models {
@@ -272,6 +302,8 @@ impl CustomEndpointModal {
             api_key_editor,
             schema_dropdown,
             schema,
+            preset_dropdown,
+            preset,
             model_rows,
             cancel_button_mouse_state: Default::default(),
             save_button_mouse_state: Default::default(),
@@ -368,6 +400,13 @@ impl CustomEndpointModal {
             );
         });
         self.schema = endpoint.map(|endpoint| endpoint.schema).unwrap_or_default();
+        self.preset = SelfHostedPreset::Custom;
+        self.preset_dropdown.update(ctx, |dropdown, ctx| {
+            dropdown.set_selected_by_name(SelfHostedPreset::Custom.display_name(), ctx);
+        });
+        self.endpoint_url_editor.update(ctx, |editor, ctx| {
+            editor.set_placeholder_text(SelfHostedPreset::Custom.url_placeholder(), ctx);
+        });
         // Rebuild model rows
         // Old model row editors will be dropped with the modal body
         self.model_rows.clear();
@@ -460,8 +499,13 @@ impl CustomEndpointModal {
             return;
         }
         let name = self.endpoint_name_editor.as_ref(ctx).buffer_text(ctx);
-        let url = self.endpoint_url_editor.as_ref(ctx).buffer_text(ctx);
-        let api_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
+        let url = self.resolved_url(ctx);
+        let mut api_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
+        if let Some(default_key) = self.preset.default_api_key()
+            && api_key.trim().is_empty()
+        {
+            api_key = default_key.to_string();
+        }
         let schema = self.selected_schema(ctx);
         let models: Vec<(String, Option<String>, Option<String>)> = self
             .model_rows
@@ -512,6 +556,34 @@ impl CustomEndpointModal {
         }
     }
 
+    fn resolved_url(&self, ctx: &AppContext) -> String {
+        let url = self.endpoint_url_editor.as_ref(ctx).buffer_text(ctx);
+        self.preset.normalize_base_url(&url)
+    }
+
+    fn set_preset(&mut self, preset: SelfHostedPreset, ctx: &mut ViewContext<Self>) {
+        self.preset = preset;
+        self.schema = preset.schema();
+        self.preset_dropdown.update(ctx, |dropdown, ctx| {
+            dropdown.set_selected_by_name(preset.display_name(), ctx);
+        });
+        self.schema_dropdown.update(ctx, |dropdown, ctx| {
+            dropdown.set_selected_by_name(preset.schema().display_name(), ctx);
+        });
+        self.endpoint_url_editor.update(ctx, |editor, ctx| {
+            editor.set_placeholder_text(preset.url_placeholder(), ctx);
+        });
+        let url = self.endpoint_url_editor.as_ref(ctx).buffer_text(ctx);
+        if !url.trim().is_empty() {
+            let normalized = preset.normalize_base_url(&url);
+            self.endpoint_url_editor.update(ctx, |editor, ctx| {
+                editor.set_buffer_text(&normalized, ctx);
+            });
+        }
+        self.validate_url_field(ctx);
+        ctx.notify();
+    }
+
     fn cancel(&mut self, ctx: &mut ViewContext<Self>) {
         ctx.emit(CustomEndpointModalEvent::Close);
     }
@@ -545,7 +617,7 @@ impl CustomEndpointModal {
 
     fn is_valid(&self, app: &AppContext) -> bool {
         let name = self.endpoint_name_editor.as_ref(app).buffer_text(app);
-        let url = self.endpoint_url_editor.as_ref(app).buffer_text(app);
+        let url = self.resolved_url(app);
         let api_key = self.api_key_editor.as_ref(app).buffer_text(app);
         let has_models = self.model_rows.iter().any(|row| {
             !row.name_editor
@@ -554,7 +626,13 @@ impl CustomEndpointModal {
                 .trim()
                 .is_empty()
         });
-        is_endpoint_form_valid(&name, &url, &api_key, has_models)
+        is_endpoint_form_valid(
+            &name,
+            &url,
+            &api_key,
+            has_models,
+            self.preset.requires_api_key(),
+        )
     }
 
     fn focus_editor(&self, editor: &ViewHandle<EditorView>, ctx: &mut ViewContext<Self>) {
@@ -768,6 +846,18 @@ impl View for CustomEndpointModal {
             .with_margin_bottom(16.)
             .finish(),
         );
+        if FeatureFlag::SelfHostedProviderPresets.is_enabled() {
+            column.add_child(
+                Container::new(label("Provider preset"))
+                    .with_margin_bottom(4.)
+                    .finish(),
+            );
+            column.add_child(
+                Container::new(ChildView::new(&self.preset_dropdown).finish())
+                    .with_margin_bottom(16.)
+                    .finish(),
+            );
+        }
         // Request/response protocol
         column.add_child(
             Container::new(label("API schema"))
@@ -1069,6 +1159,10 @@ impl View for CustomEndpointModal {
         if let Some((popup, positioning)) = schema_popup {
             outer_stack.add_positioned_overlay_child(popup, positioning);
         }
+        if let Some((popup, positioning)) = self.preset_dropdown.as_ref(app).render_menu_as_overlay()
+        {
+            outer_stack.add_positioned_overlay_child(popup, positioning);
+        }
         outer_stack.finish()
     }
 }
@@ -1080,10 +1174,16 @@ fn validate_url(url: &str) -> Result<(), &'static str> {
     validate_custom_endpoint_url(url)
 }
 
-fn is_endpoint_form_valid(name: &str, url: &str, api_key: &str, has_models: bool) -> bool {
+fn is_endpoint_form_valid(
+    name: &str,
+    url: &str,
+    api_key: &str,
+    has_models: bool,
+    requires_api_key: bool,
+) -> bool {
     !name.trim().is_empty()
         && !url.trim().is_empty()
-        && !api_key.trim().is_empty()
+        && (!requires_api_key || !api_key.trim().is_empty())
         && has_models
         && validate_url(url).is_ok()
 }
@@ -1106,6 +1206,7 @@ impl TypedActionView for CustomEndpointModal {
                 self.schema = *schema;
                 ctx.notify();
             }
+            CustomEndpointModalAction::SetPreset(preset) => self.set_preset(*preset, ctx),
         }
     }
 }

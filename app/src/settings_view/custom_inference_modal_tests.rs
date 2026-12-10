@@ -418,14 +418,15 @@ fn endpoint_form_valid_rejects_invalid_current_url() {
         "Endpoint",
         "http://api.example.com/v1",
         "key",
+        true,
         true
     ));
 }
 
 #[test]
 fn endpoint_form_valid_requires_non_empty_url() {
-    assert!(!is_endpoint_form_valid("Endpoint", "", "key", true));
-    assert!(!is_endpoint_form_valid("Endpoint", "   ", "key", true));
+    assert!(!is_endpoint_form_valid("Endpoint", "", "key", true, true));
+    assert!(!is_endpoint_form_valid("Endpoint", "   ", "key", true, true));
 }
 
 #[test]
@@ -434,6 +435,126 @@ fn endpoint_form_valid_accepts_complete_valid_form() {
         "Endpoint",
         "https://api.example.com/v1",
         "key",
+        true,
         true
     ));
+}
+
+fn type_into(
+    editor: &ViewHandle<EditorView>,
+    text: &str,
+    ctx: &mut ViewContext<CustomEndpointModal>,
+) {
+    editor.update(ctx, |editor, ctx| editor.set_buffer_text(text, ctx));
+}
+
+fn capture_events(
+    app: &mut App,
+    modal: &ViewHandle<CustomEndpointModal>,
+) -> std::rc::Rc<std::cell::RefCell<Vec<CustomEndpointModalEvent>>> {
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = events.clone();
+    app.update(|ctx| {
+        ctx.subscribe_to_view(modal, move |_, event, _| {
+            sink.borrow_mut().push(event.clone());
+        });
+    });
+    events
+}
+
+#[test]
+fn selecting_open_webui_normalizes_saved_url() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+        let events = capture_events(&mut app, &modal);
+
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.endpoint_name_editor, "n", ctx);
+            type_into(&modal.endpoint_url_editor, "https://ai.etna.io/v1", ctx);
+            type_into(&modal.api_key_editor, "k", ctx);
+            type_into(&modal.model_rows[0].name_editor, "m", ctx);
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::OpenWebUi),
+                ctx,
+            );
+            assert_eq!(
+                modal.selected_schema(ctx),
+                CustomEndpointSchema::OpenaiChatCompletions
+            );
+            modal.handle_action(&CustomEndpointModalAction::Save, ctx);
+        });
+
+        match events.borrow().as_slice() {
+            [CustomEndpointModalEvent::AddEndpoint { url, schema, .. }] => {
+                assert_eq!(url, "https://ai.etna.io/api/v1");
+                assert_eq!(*schema, CustomEndpointSchema::OpenaiChatCompletions);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn ollama_preset_allows_empty_key_and_saves_placeholder() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+        let events = capture_events(&mut app, &modal);
+
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.endpoint_name_editor, "n", ctx);
+            type_into(&modal.endpoint_url_editor, "https://ollama.example.com", ctx);
+            type_into(&modal.model_rows[0].name_editor, "m", ctx);
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Ollama),
+                ctx,
+            );
+            assert!(modal.is_valid(ctx));
+            modal.handle_action(&CustomEndpointModalAction::Save, ctx);
+        });
+
+        match events.borrow().as_slice() {
+            [CustomEndpointModalEvent::AddEndpoint { api_key, .. }] => {
+                assert_eq!(api_key, "ollama");
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn switching_preset_keeps_model_rows() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.handle_action(&CustomEndpointModalAction::AddModel, ctx);
+            type_into(&modal.model_rows[0].name_editor, "a", ctx);
+            type_into(&modal.model_rows[1].name_editor, "b", ctx);
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::LiteLlm),
+                ctx,
+            );
+            let names: Vec<String> = modal
+                .model_rows
+                .iter()
+                .map(|row| row.name_editor.as_ref(ctx).buffer_text(ctx))
+                .collect();
+            assert_eq!(names, ["a", "b"]);
+        });
+    })
+}
+
+#[test]
+fn form_requires_key_for_custom() {
+    assert!(!is_endpoint_form_valid("n", "https://x.io", "", true, true));
+    assert!(is_endpoint_form_valid("n", "https://x.io", "", true, false));
 }
