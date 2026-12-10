@@ -113,6 +113,7 @@ pub struct CustomEndpointModal {
     add_model_button_mouse_state: MouseStateHandle,
     fetch_models_button_mouse_state: MouseStateHandle,
     discovery_status: DiscoveryStatus,
+    discovery_request_id: u64,
     remove_endpoint_button: ViewHandle<ActionButton>,
     editing_index: Option<usize>,
     url_has_error: bool,
@@ -322,6 +323,7 @@ impl CustomEndpointModal {
             add_model_button_mouse_state: Default::default(),
             fetch_models_button_mouse_state: Default::default(),
             discovery_status: DiscoveryStatus::Idle,
+            discovery_request_id: 0,
             remove_endpoint_button,
             editing_index,
             url_has_error,
@@ -392,6 +394,7 @@ impl CustomEndpointModal {
         ctx: &mut ViewContext<Self>,
     ) {
         self.editing_index = editing_index;
+        self.reset_discovery();
         self.scroll_state = Default::default();
         self.endpoint_name_editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text(endpoint.map(|e| e.name.as_str()).unwrap_or(""), ctx);
@@ -461,6 +464,7 @@ impl CustomEndpointModal {
     }
 
     pub fn on_open(&mut self, ctx: &mut ViewContext<Self>) {
+        self.reset_discovery();
         self.scroll_state.scroll_to(Pixels::zero());
         self.focus_editor(&self.endpoint_name_editor, ctx);
     }
@@ -577,6 +581,7 @@ impl CustomEndpointModal {
 
     fn set_preset(&mut self, preset: SelfHostedPreset, ctx: &mut ViewContext<Self>) {
         self.preset = preset;
+        self.reset_discovery();
         self.schema = preset.schema();
         self.preset_dropdown.update(ctx, |dropdown, ctx| {
             dropdown.set_selected_by_name(preset.display_name(), ctx);
@@ -644,18 +649,39 @@ impl CustomEndpointModal {
         } else {
             typed_key
         };
+        self.discovery_request_id += 1;
+        let request_id = self.discovery_request_id;
         self.discovery_status = DiscoveryStatus::Loading;
         ctx.notify();
         let future = async move { fetch_models(&url, &api_key).await };
-        ctx.spawn(future, |me, result, ctx| {
-            match result {
-                Ok(ids) => me.apply_fetched_models(ids, ctx),
-                Err(err) => {
-                    me.discovery_status = DiscoveryStatus::Error(err.user_message());
-                    ctx.notify();
-                }
-            }
+        ctx.spawn(future, move |me, result, ctx| {
+            let result = result.map_err(|err| err.user_message());
+            me.finish_fetch(request_id, result, ctx);
         });
+    }
+
+    // Invalidates any in-flight fetch so its result cannot touch a different form state.
+    fn reset_discovery(&mut self) {
+        self.discovery_request_id += 1;
+        self.discovery_status = DiscoveryStatus::Idle;
+    }
+
+    fn finish_fetch(
+        &mut self,
+        request_id: u64,
+        result: Result<Vec<String>, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if request_id != self.discovery_request_id {
+            return;
+        }
+        match result {
+            Ok(ids) => self.apply_fetched_models(ids, ctx),
+            Err(message) => {
+                self.discovery_status = DiscoveryStatus::Error(message);
+                ctx.notify();
+            }
+        }
     }
 
     fn apply_fetched_models(&mut self, ids: Vec<String>, ctx: &mut ViewContext<Self>) {
@@ -668,7 +694,8 @@ impl CustomEndpointModal {
             .collect();
         let mut added = 0;
         for id in ids {
-            if existing.contains(&id) {
+            let id = id.trim().to_string();
+            if id.is_empty() || existing.contains(&id) {
                 continue;
             }
             self.push_model_row(Some(&id), ctx);
@@ -802,8 +829,11 @@ impl CustomEndpointModal {
             EditorEvent::Escape => {
                 self.cancel(ctx);
             }
-            EditorEvent::Edited(_) if !self.validate_url_field(ctx) => {
-                ctx.notify();
+            EditorEvent::Edited(_) => {
+                self.reset_discovery();
+                if !self.validate_url_field(ctx) {
+                    ctx.notify();
+                }
             }
             _ => {}
         }

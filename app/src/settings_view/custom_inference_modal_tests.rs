@@ -611,3 +611,46 @@ fn apply_fetched_models_replaces_single_empty_row() {
         });
     })
 }
+
+#[test]
+fn prefill_resets_discovery_status() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.apply_fetched_models(vec!["x".to_string()], ctx);
+            assert_eq!(modal.discovery_status, DiscoveryStatus::Found(1));
+            let request_id = modal.discovery_request_id;
+            modal.prefill(None, None, ctx);
+            assert_eq!(modal.discovery_status, DiscoveryStatus::Idle);
+            assert_ne!(modal.discovery_request_id, request_id);
+        });
+    })
+}
+
+#[test]
+fn superseded_fetch_result_is_ignored() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.discovery_request_id = 5;
+            modal.discovery_status = DiscoveryStatus::Loading;
+            modal.reset_discovery();
+            modal.finish_fetch(5, Ok(vec!["stale".to_string()]), ctx);
+            modal.finish_fetch(5, Err("boom".to_string()), ctx);
+            assert_eq!(modal.discovery_status, DiscoveryStatus::Idle);
+            assert_eq!(row_pairs(modal, ctx), [(String::new(), None)]);
+
+            let current = modal.discovery_request_id;
+            modal.finish_fetch(current, Ok(vec![" fresh ".to_string()]), ctx);
+            assert_eq!(row_pairs(modal, ctx), [("fresh".to_string(), None)]);
+        });
+    })
+}
