@@ -31,11 +31,13 @@ impl SelfHostedPreset {
         }
     }
 
-    pub fn schema(self) -> CustomEndpointSchema {
+    /// `None` means the preset leaves the user's schema choice untouched.
+    pub fn schema(self) -> Option<CustomEndpointSchema> {
         match self {
-            Self::OpenWebUi | Self::Ollama | Self::LiteLlm | Self::Custom => {
-                CustomEndpointSchema::OpenaiChatCompletions
+            Self::OpenWebUi | Self::Ollama | Self::LiteLlm => {
+                Some(CustomEndpointSchema::OpenaiChatCompletions)
             }
+            Self::Custom => None,
         }
     }
 

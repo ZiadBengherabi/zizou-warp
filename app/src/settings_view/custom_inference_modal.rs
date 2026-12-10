@@ -249,8 +249,19 @@ impl CustomEndpointModal {
             );
             dropdown
         });
-        ctx.subscribe_to_view(&preset_dropdown, |_, _, event, ctx| match event {
-            DropdownEvent::ToggleExpanded | DropdownEvent::Close => ctx.notify(),
+        ctx.subscribe_to_view(&preset_dropdown, |me, dropdown, event, ctx| match event {
+            DropdownEvent::ToggleExpanded => ctx.notify(),
+            DropdownEvent::Close => {
+                // The externally rendered popup never dispatches the item action to this view,
+                // so the selection is read back once the dropdown has finished updating.
+                if let Some(CustomEndpointModalAction::SetPreset(preset)) =
+                    dropdown.as_ref(ctx).selected_action()
+                    && preset != me.preset
+                {
+                    me.apply_preset(preset, ctx);
+                }
+                ctx.notify();
+            }
         });
         preset_dropdown.update(ctx, |dropdown, ctx| {
             dropdown.set_selected_by_name(preset.display_name(), ctx);
@@ -580,15 +591,22 @@ impl CustomEndpointModal {
     }
 
     fn set_preset(&mut self, preset: SelfHostedPreset, ctx: &mut ViewContext<Self>) {
-        self.preset = preset;
-        self.reset_discovery();
-        self.schema = preset.schema();
         self.preset_dropdown.update(ctx, |dropdown, ctx| {
             dropdown.set_selected_by_name(preset.display_name(), ctx);
         });
-        self.schema_dropdown.update(ctx, |dropdown, ctx| {
-            dropdown.set_selected_by_name(preset.schema().display_name(), ctx);
-        });
+        self.apply_preset(preset, ctx);
+    }
+
+    /// Applies a preset without touching the preset dropdown, which may be mid-update.
+    fn apply_preset(&mut self, preset: SelfHostedPreset, ctx: &mut ViewContext<Self>) {
+        self.preset = preset;
+        self.reset_discovery();
+        if let Some(schema) = preset.schema() {
+            self.schema = schema;
+            self.schema_dropdown.update(ctx, |dropdown, ctx| {
+                dropdown.set_selected_by_name(schema.display_name(), ctx);
+            });
+        }
         self.endpoint_url_editor.update(ctx, |editor, ctx| {
             editor.set_placeholder_text(preset.url_placeholder(), ctx);
         });
@@ -632,6 +650,16 @@ impl CustomEndpointModal {
 
     fn can_fetch_models(&self, ctx: &AppContext) -> bool {
         if self.discovery_status == DiscoveryStatus::Loading {
+            return false;
+        }
+        if self.preset.requires_api_key()
+            && self
+                .api_key_editor
+                .as_ref(ctx)
+                .buffer_text(ctx)
+                .trim()
+                .is_empty()
+        {
             return false;
         }
         let url = self.resolved_url(ctx);
@@ -694,6 +722,12 @@ impl CustomEndpointModal {
                 .buffer_text(ctx)
                 .trim()
                 .is_empty()
+                || !row
+                    .alias_editor
+                    .as_ref(ctx)
+                    .buffer_text(ctx)
+                    .trim()
+                    .is_empty()
         });
         let mut existing: Vec<String> = self
             .model_rows

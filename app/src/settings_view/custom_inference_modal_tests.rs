@@ -7,6 +7,7 @@ use warpui::{App, EntityIdSet, Presenter, WindowInvalidation};
 
 use super::*;
 use crate::test_util::terminal::initialize_app_for_terminal_view;
+use crate::view_components::DropdownAction;
 
 fn endpoint_with_models(model_count: usize) -> CustomEndpoint {
     CustomEndpoint {
@@ -659,6 +660,137 @@ fn superseded_fetch_result_is_ignored() {
             let current = modal.discovery_request_id;
             modal.finish_fetch(current, Ok(vec![" fresh ".to_string()]), ctx);
             assert_eq!(row_pairs(modal, ctx), [("fresh".to_string(), None)]);
+        });
+    })
+}
+
+#[test]
+fn selecting_preset_through_dropdown_applies_preset() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+        let preset_dropdown = modal.read(&app, |modal, _| modal.preset_dropdown.clone());
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.endpoint_url_editor, "https://ai.etna.io/v1", ctx);
+        });
+
+        // Mirrors a click on the externally rendered popup: the menu selects the item, then
+        // the dropdown closes, without the item action reaching the modal.
+        preset_dropdown.update(&mut app, |dropdown, ctx| {
+            dropdown.set_selected_by_index(0, ctx);
+            dropdown.handle_action(&DropdownAction::Close, ctx);
+        });
+
+        modal.read(&app, |modal, ctx| {
+            assert_eq!(modal.preset, SelfHostedPreset::OpenWebUi);
+            assert_eq!(modal.resolved_url(ctx), "https://ai.etna.io/api/v1");
+        });
+    })
+}
+
+#[test]
+fn selecting_custom_preset_keeps_existing_schema() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let mut endpoint = endpoint_with_models(1);
+        endpoint.schema = CustomEndpointSchema::AnthropicMessages;
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(Some(&endpoint), Some(0), ctx)
+        });
+        let events = capture_events(&mut app, &modal);
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Ollama),
+                ctx,
+            );
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Custom),
+                ctx,
+            );
+            modal.handle_action(&CustomEndpointModalAction::Save, ctx);
+        });
+
+        match events.borrow().as_slice() {
+            [CustomEndpointModalEvent::SaveEndpoint { schema, .. }] => {
+                assert_eq!(*schema, CustomEndpointSchema::OpenaiChatCompletions);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn selecting_custom_directly_from_anthropic_keeps_schema() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let mut endpoint = endpoint_with_models(1);
+        endpoint.schema = CustomEndpointSchema::AnthropicMessages;
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(Some(&endpoint), Some(0), ctx)
+        });
+        let events = capture_events(&mut app, &modal);
+
+        modal.update(&mut app, |modal, ctx| {
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Custom),
+                ctx,
+            );
+            modal.handle_action(&CustomEndpointModalAction::Save, ctx);
+        });
+
+        match events.borrow().as_slice() {
+            [CustomEndpointModalEvent::SaveEndpoint { schema, .. }] => {
+                assert_eq!(*schema, CustomEndpointSchema::AnthropicMessages);
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn fetch_is_blocked_while_required_key_is_blank() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.endpoint_url_editor, "https://ai.etna.io", ctx);
+            assert!(!modal.can_fetch_models(ctx));
+            type_into(&modal.api_key_editor, "k", ctx);
+            assert!(modal.can_fetch_models(ctx));
+            modal.handle_action(
+                &CustomEndpointModalAction::SetPreset(SelfHostedPreset::Ollama),
+                ctx,
+            );
+            type_into(&modal.api_key_editor, "", ctx);
+            assert!(modal.can_fetch_models(ctx));
+        });
+    })
+}
+
+#[test]
+fn apply_fetched_models_keeps_rows_with_alias_only() {
+    App::test((), |mut app| async move {
+        init_modal_test_models(&mut app);
+        let (_window_id, modal) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            CustomEndpointModal::new(None, None, ctx)
+        });
+
+        modal.update(&mut app, |modal, ctx| {
+            type_into(&modal.model_rows[0].alias_editor, "Mine", ctx);
+            modal.apply_fetched_models(vec!["b".to_string()], ctx);
+            assert_eq!(
+                row_pairs(modal, ctx),
+                [
+                    (String::new(), Some("Mine".to_string())),
+                    ("b".to_string(), None)
+                ]
+            );
         });
     })
 }

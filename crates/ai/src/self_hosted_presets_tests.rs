@@ -130,3 +130,16 @@ fn parsed_models_are_sorted_and_deduped() {
     let body = r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}"#;
     assert_eq!(parse_models_response(body).unwrap(), vec!["a", "b"]);
 }
+
+#[test]
+fn only_custom_preset_leaves_schema_untouched() {
+    for preset in SelfHostedPreset::ALL {
+        let expected = match preset {
+            SelfHostedPreset::Custom => None,
+            SelfHostedPreset::OpenWebUi | SelfHostedPreset::Ollama | SelfHostedPreset::LiteLlm => {
+                Some(CustomEndpointSchema::OpenaiChatCompletions)
+            }
+        };
+        assert_eq!(preset.schema(), expected);
+    }
+}
