@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use serde::Deserialize;
 use url::Url;
 
 use crate::api_keys::CustomEndpointSchema;
@@ -90,6 +93,80 @@ impl SelfHostedPreset {
         url.set_path(&new_path);
         url.as_str().trim_end_matches('/').to_string()
     }
+}
+
+const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelDiscoveryError {
+    Unauthorized,
+    WrongApiPath,
+    Http(u16),
+    Unreachable(String),
+    InvalidResponse,
+}
+
+impl ModelDiscoveryError {
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Unauthorized => "The endpoint rejected the API key.".to_string(),
+            Self::WrongApiPath => {
+                "No models API at this base URL. Check the provider and the base URL.".to_string()
+            }
+            Self::Http(code) => format!("The endpoint returned HTTP {code}."),
+            Self::Unreachable(err) => format!("Could not reach the endpoint: {err}"),
+            Self::InvalidResponse => {
+                "The endpoint did not return an OpenAI-style model list.".to_string()
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ModelsResponse {
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct ModelEntry {
+    id: String,
+}
+
+pub fn parse_models_response(body: &str) -> Result<Vec<String>, ModelDiscoveryError> {
+    let response: ModelsResponse =
+        serde_json::from_str(body).map_err(|_| ModelDiscoveryError::InvalidResponse)?;
+    let mut ids: Vec<String> = response.data.into_iter().map(|entry| entry.id).collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+pub fn classify_status(status: u16) -> Option<ModelDiscoveryError> {
+    match status {
+        200..=299 => None,
+        401 | 403 => Some(ModelDiscoveryError::Unauthorized),
+        404 | 405 => Some(ModelDiscoveryError::WrongApiPath),
+        other => Some(ModelDiscoveryError::Http(other)),
+    }
+}
+
+pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ModelDiscoveryError> {
+    let response = http_client::Client::new_external()
+        .get(format!("{base_url}/models"))
+        .bearer_auth(api_key)
+        .timeout(MODEL_DISCOVERY_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| ModelDiscoveryError::Unreachable(err.to_string()))?;
+
+    if let Some(err) = classify_status(response.status().as_u16()) {
+        return Err(err);
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|err| ModelDiscoveryError::Unreachable(err.to_string()))?;
+    parse_models_response(&body)
 }
 
 #[cfg(test)]
